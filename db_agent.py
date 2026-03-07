@@ -1,9 +1,14 @@
+from uuid import uuid4
+
+import psycopg
 from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain_community.agent_toolkits import SQLDatabaseToolkit
 from langchain_community.utilities import SQLDatabase
+from langchain_core.messages import SystemMessage, HumanMessage
 from langchain_openai import ChatOpenAI
-from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.postgres import PostgresSaver
+from sqlalchemy.ext.asyncio import AsyncSession
 
 load_dotenv()
 
@@ -37,12 +42,43 @@ DO NOT make any DML statements (INSERT, UPDATE, DELETE, DROP etc.) to the databa
     top_k=5
 )
 
+conn = psycopg.connect(DB_URL)
+checkpointer = PostgresSaver(conn=conn)
+checkpointer.setup()
+
 agent = create_agent(
     model,
     tools,
     system_prompt=system_prompt,
-    checkpointer=InMemorySaver()
+    checkpointer=checkpointer
 )
+
+
+async def propose_dml_statement_for_human_approval(
+        query: str,
+        session:AsyncSession
+):
+    schema_details = db.get_table_info()
+    prompt = f"""
+    You are a SQL assistant, Generate Exactly INSERT,UPDATE,DELETE Statements
+    Depending on the users requirement for {db.dialect}. User Provided Schema and DO NOT
+    output  anything except for the SQL statement. Do not Wrap it in code fences. 
+    {schema_details} 
+    User Request - {query}  
+    """
+    resp = model.invoke([
+        SystemMessage(content="You only Return a single SQL Statement"),
+        HumanMessage(content=prompt)
+    ])
+    sql = resp.content if hasattr(resp, "content") else str(resp)
+    approval_id = str(uuid4())
+
+
+
+
+
+
+
 
 def query_db_with_natural_language(user_input: str, thread_id: str = "1"):
     try:
